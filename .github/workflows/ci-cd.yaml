@@ -85,3 +85,70 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker rm -f wisecow-ci || true
+      
+      - name: Install kind
+        run: |
+          go install sigs.k8s.io/kind@v0.30.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Create Kubernetes cluster
+        run: |
+          kind create cluster --name wisecow-ci --wait 180s
+          kubectl cluster-info
+          kubectl get nodes
+
+      - name: Load tested Docker image into Kubernetes
+        run: |
+          docker tag wisecow:ci wisecow:${GITHUB_SHA}
+          kind load docker-image wisecow:${GITHUB_SHA} \
+            --name wisecow-ci
+
+      - name: Deploy application to Kubernetes
+        run: |
+          kubectl set image \
+            -f k8s/deployment.yaml \
+            wisecow=wisecow:${GITHUB_SHA} \
+            --local -o yaml | kubectl apply -f -
+
+          kubectl apply -f k8s/service.yaml
+
+          kubectl rollout status deployment/wisecow \
+            --timeout=120s
+
+          kubectl get pods -o wide
+          kubectl get services
+          kubectl get endpointslices
+
+      - name: Verify Kubernetes application
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if response=$(kubectl exec deployment/wisecow -- \
+              bash -c 'printf "GET / HTTP/1.1\r\nHost: wisecow\r\nConnection: close\r\n\r\n" | timeout 10 nc wisecow 4499') &&
+              grep -Eq '^HTTP/1\.[01] 200([[:space:]]|$)' <<< "$response" &&
+              grep -Fq '<pre>' <<< "$response" &&
+              grep -Fq '^__^' <<< "$response"; then
+
+              echo "Kubernetes functional test passed"
+              printf '%s\n' "$response"
+              exit 0
+            fi
+
+            echo "Attempt $attempt unsuccessful"
+            sleep 3
+          done
+
+          echo "::error::Kubernetes functional test failed"
+          exit 1
+
+      - name: Collect Kubernetes diagnostics
+        if: failure()
+        run: |
+          kubectl get pods -A || true
+          kubectl describe deployment wisecow || true
+          kubectl logs deployment/wisecow || true
+          kubectl get events --sort-by=.metadata.creationTimestamp || true
+
+      - name: Delete temporary Kubernetes cluster
+        if: always()
+        run: |
+          kind delete cluster --name wisecow-ci
