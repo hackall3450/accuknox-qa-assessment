@@ -1,0 +1,5 @@
+
+# Local TLS certificates
+tls/*.key
+tls/*.crt
+tls/*.pem
