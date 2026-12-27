@@ -3,3 +3,7 @@
 tls/*.key
 tls/*.crt
 tls/*.pem
+
+Wisecow-QA.zip
+__pycache__/
+*.pyc
